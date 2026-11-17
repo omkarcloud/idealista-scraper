@@ -51,7 +51,7 @@ Failure taxonomy (scraper_errors, mapped to HTTP by route_glue):
   IdealistaBadRequest     upstream 400                        — never retried
   IdealistaNotFound       dead listing / agency / page        — never retried
 """
-import json
+import fastjson
 import os
 import re
 import sys
@@ -65,6 +65,8 @@ import config
 import egress
 from scraper_errors import BadRequest, Blocked, NotFound, UpstreamError
 from idealista import refs
+from scraper_utils import retry, sessions
+from scraper_utils.pages import page_title
 
 IMPERSONATE = "chrome"
 PAGE_TIMEOUT = 35       # list / agency pages are 300-470 KB
@@ -110,50 +112,23 @@ _local = threading.local()
 
 
 def _session():
-    sess = getattr(_local, "session", None)
-    if sess is None:
-        from curl_cffi import requests as curl_requests
-        sess = curl_requests.Session(impersonate=IMPERSONATE)
-        proxy = config.idealista_proxy()
-        if proxy:
-            sess.proxies = {"http": proxy, "https": proxy}
-        sess.headers["accept-language"] = egress.accept_language(proxy)
-        _local.session = sess
-    return sess
+    return sessions.thread_session(_local, lambda: sessions.curl_session(
+        IMPERSONATE, proxy_fn=config.idealista_proxy, accept_language=egress.accept_language))
 
 
 def _drop_session():
     """Close the thread's session: a refused exit must not be reused."""
-    sess = getattr(_local, "session", None)
-    _local.session = None
-    if sess is not None:
-        try:
-            sess.close()
-        except Exception:
-            pass
+    sessions.drop(_local)
 
 
 def _retrying(fn):
     """Run fn() under the shared retry policy (IdealistaUpstreamError only;
     NotFound / BadRequest surface immediately). Each retry drops the
     session, so it leaves through a fresh sticky exit."""
-    last = None
-    for attempt in range(1, config.MAX_RETRIES + 1):
-        try:
-            return fn()
-        except IdealistaUpstreamError as e:
-            last = e
-            _drop_session()
-            if attempt < config.MAX_RETRIES:
-                time.sleep(config.RETRY_BACKOFF * attempt)
-    raise last
+    return retry.run(fn, config, IdealistaUpstreamError, lambda e: _drop_session())
 
 
 # ---- classification ------------------------------------------------------------
-
-def page_title(text):
-    match = _TITLE_RE.search(text or "")
-    return match.group(1).strip() if match else ""
 
 
 def is_datadome(text):
@@ -215,7 +190,7 @@ def _get_json(country, path, label):
             return []          # the typeahead's "nothing matched" answer
         text = _classify(resp, label)
         try:
-            return json.loads(text)
+            return fastjson.loads(text)
         except ValueError:
             raise IdealistaBlocked(f"non-JSON answer for {label}: {text[:80]!r}")
     return _retrying(once)

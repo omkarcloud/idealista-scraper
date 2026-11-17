@@ -33,13 +33,14 @@ Alicante and Milan agencies directories and both indexes; three typeahead
 answers and one listingOnDemandMultimedias JSON; a DataDome block page.
 """
 import html as html_module
-import json
+import fastjson
 import re
 from datetime import date
 
 from bs4 import BeautifulSoup
 
 from idealista import refs
+from scraper_utils.text import squashed_any as _clean
 
 _MONTHS = {
     # en / es / it / fr / de / pt / nl month names and stems -> number
@@ -79,13 +80,6 @@ def _soup(html):
 
 def _text(node, sep=" "):
     return _WS_RE.sub(" ", node.get_text(sep, strip=True)).strip() if node is not None else ""
-
-
-def _clean(value):
-    if value is None:
-        return None
-    value = _WS_RE.sub(" ", str(value)).strip()
-    return value or None
 
 
 def parse_int(value):
@@ -240,7 +234,7 @@ def _js_object_to_json(text):
     parsed JSON; None when it cannot be read."""
     quoted = re.sub(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r'\1"\2":', text)
     try:
-        return json.loads(quoted)
+        return fastjson.loads(quoted)
     except ValueError:
         return None
 
